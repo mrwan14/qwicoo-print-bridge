@@ -117,6 +117,15 @@ describe("order receipt", () => {
     expect(html).toMatch(/<span class="amt ltr">250\.00 EGP<\/span>/);
   });
 
+  it("Arabic: quantities stay '2×' and the date keeps Arabic order (not forced left to right)", () => {
+    const html = slipHtml(job("RECEIPT", { receipt: receipt(), locale: "ar" }), "ar", 58);
+    expect(html).toContain('<td class="qty"><span class="ltr">2×</span></td>');
+    expect(html).toMatch(/<span class="date">[^<]*2026[^<]*<\/span>/);
+    const table = slipHtml(job("RECEIPT", { table_bill: tableBill(), locale: "ar" }), "ar", 80);
+    expect(table).toContain('<td class="qty"><span class="ltr">2×</span></td>');
+    expect(table).toMatch(/<span class="date">[^<]*2026[^<]*<\/span>/);
+  });
+
   it("shows Paid or Unpaid when there are no payment lines", () => {
     expect(text(slipHtml(job("RECEIPT", { receipt: receipt({ payments: [] }) }), "en", 80))).toContain("Paid");
     expect(text(slipHtml(job("RECEIPT", { receipt: receipt({ payments: [], is_paid: false }) }), "en", 80))).toContain("Unpaid");

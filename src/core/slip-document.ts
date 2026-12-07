@@ -169,7 +169,7 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .slip .mark.title { font-size: 1.5em; }
 .slip table { width: 100%; border-collapse: collapse; }
 .slip td { padding: 0.5mm 0; vertical-align: top; }
-.slip td.qty { width: 2.4em; font-weight: 700; }
+.slip td.qty { width: 2.4em; font-weight: 700; padding-inline-end: 1mm; white-space: nowrap; }
 .slip td.amt { text-align: end; }
 .slip .mods { font-size: 0.9em; }
 .slip .total { font-weight: 800; font-size: 1.2em; }
@@ -215,6 +215,8 @@ const row = (left: string, right: string, cls = "row") => `<div class="${cls}"><
 const textRow = (left: string, right: string, rightLtr = true) =>
   row(escapeHtml(left), `<span${rightLtr ? ' class="ltr"' : ""}>${escapeHtml(right)}</span>`);
 const RULE = `<div class="rule"></div>`;
+/** Dates keep the paper's direction: forcing left to right scrambles the Arabic date. */
+const dateRow = (left: string, value: string, locale: LocaleCode) => row(escapeHtml(left), `<span class="date">${escapeHtml(formatCairoDateTime(value, locale))}</span>`);
 
 type Header = { brand_name?: string | null; branch_name?: string | null; branch_address?: string | null; branch_phone?: string | null };
 
@@ -241,13 +243,13 @@ function totals(
 function orderReceipt(r: OrderReceipt, preBill: boolean, locale: LocaleCode, l: SlipLabels): string {
   const currency = r.currency || "EGP";
   const items = (r.items ?? [])
-    .map((item) => `<tr><td class="qty ltr">${escapeHtml(item.quantity)}×</td><td>${escapeHtml(item.name)}</td><td class="amt">${money(item.line_total, currency, locale)}</td></tr>`)
+    .map((item) => `<tr><td class="qty"><span class="ltr">${escapeHtml(item.quantity)}×</span></td><td>${escapeHtml(item.name)}</td><td class="amt">${money(item.line_total, currency, locale)}</td></tr>`)
     .join("");
   const payments = (r.payments ?? []).map((p) => row(escapeHtml(paymentCaption(p, l)), money(p.amount, currency, locale))).join("");
   return `${header(r)}
     ${RULE}
     ${textRow(preBill ? l.bill : l.receipt, r.receipt_number)}
-    ${textRow(l.date, formatCairoDateTime(r.created_at, locale))}
+    ${dateRow(l.date, r.created_at, locale)}
     ${r.table_label ? textRow(l.table, r.table_label) : ""}
     ${r.cashier_name ? textRow(l.cashier, r.cashier_name, false) : ""}
     ${RULE}
@@ -265,14 +267,14 @@ function tableBillBody(b: TableBill, preBill: boolean, locale: LocaleCode, l: Sl
   const lines = (b.lines ?? [])
     .map((line) => {
       const mods = (line.modifiers ?? []).filter((m) => typeof m === "string" && m.trim());
-      return `<tr><td class="qty ltr">${escapeHtml(line.quantity)}×</td><td>${escapeHtml(line.name)}${mods.length ? `<div class="mods">${mods.map(escapeHtml).join(" · ")}</div>` : ""}</td><td class="amt">${money(line.total, currency, locale)}</td></tr>`;
+      return `<tr><td class="qty"><span class="ltr">${escapeHtml(line.quantity)}×</span></td><td>${escapeHtml(line.name)}${mods.length ? `<div class="mods">${mods.map(escapeHtml).join(" · ")}</div>` : ""}</td><td class="amt">${money(line.total, currency, locale)}</td></tr>`;
     })
     .join("");
   const pay = b.this_payment;
   return `${header(b)}
     ${RULE}
     ${row(escapeHtml(l.table), `<span class="ltr big">${escapeHtml(b.table_label)}</span>`)}
-    ${textRow(l.date, formatCairoDateTime(b.created_at, locale))}
+    ${dateRow(l.date, b.created_at, locale)}
     ${RULE}
     <table><tbody>${lines}</tbody></table>
     ${RULE}
@@ -288,7 +290,7 @@ function refundBody(r: RefundSlip, locale: LocaleCode, l: SlipLabels): string {
   return `${header(r)}
     <div class="mark title">${escapeHtml(l.refund)}</div>
     ${textRow(l.receipt, r.receipt_number)}
-    ${textRow(l.date, formatCairoDateTime(r.refunded_at, locale))}
+    ${dateRow(l.date, r.refunded_at, locale)}
     ${textRow(l.method, label(l.methods, r.method), false)}
     ${r.cashier_name ? textRow(l.cashier, r.cashier_name, false) : ""}
     ${r.reason?.trim() ? `<div>${escapeHtml(l.reason)}: ${escapeHtml(r.reason.trim())}</div>` : ""}
@@ -302,7 +304,7 @@ function testBody(t: TestSlip, locale: LocaleCode, l: SlipLabels): string {
     <div class="mark title">${escapeHtml(l.testTitle)}</div>
     ${textRow(l.branch, t.branch_name, false)}
     ${textRow(l.device, t.device_name, false)}
-    ${textRow(l.date, formatCairoDateTime(t.requested_at, locale))}
+    ${dateRow(l.date, t.requested_at, locale)}
     ${RULE}
     <div>${escapeHtml(l.testBody)}</div>
     <div dir="${locale === "ar" ? "ltr" : "rtl"}">${escapeHtml(other.testTitle)} · ${escapeHtml(other.testBody)}</div>`;
