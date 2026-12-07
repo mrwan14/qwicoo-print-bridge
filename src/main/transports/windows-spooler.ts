@@ -94,6 +94,8 @@ export function mapWin32Printer(info: { WorkOffline?: boolean; PrinterStatus?: n
   return "UNKNOWN";
 }
 
+type WmiPrinter = { Name: string; DriverName?: string | null };
+
 export class WindowsSpoolerTransport implements PrinterTransport {
   private readonly run: Runner;
   private readonly writeTemp: (bytes: Uint8Array) => Promise<string>;
@@ -114,11 +116,12 @@ export class WindowsSpoolerTransport implements PrinterTransport {
     this.removeTemp = deps.removeTemp ?? ((file) => fs.rm(file, { force: true }));
   }
 
-  static async list(run: Runner = runPowerShell): Promise<string[]> {
-    const out = await run("Get-CimInstance Win32_Printer | Select-Object Name | ConvertTo-Json -Compress");
+  /** Printers Windows knows about, with their driver (tells a thermal printer from an office one). */
+  static async list(run: Runner = runPowerShell): Promise<{ name: string; driver: string | null }[]> {
+    const out = await run("Get-CimInstance Win32_Printer | Select-Object Name, DriverName | ConvertTo-Json -Compress");
     if (!out) return [];
-    const parsed = JSON.parse(out) as { Name: string } | { Name: string }[];
-    return (Array.isArray(parsed) ? parsed : [parsed]).map((p) => p.Name).filter(Boolean);
+    const parsed = JSON.parse(out) as WmiPrinter | WmiPrinter[];
+    return (Array.isArray(parsed) ? parsed : [parsed]).filter((p) => p.Name).map((p) => ({ name: p.Name, driver: p.DriverName ?? null }));
   }
 
   describe(): string {
