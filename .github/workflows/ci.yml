@@ -45,3 +45,8 @@ jobs:
       # Publishes the installer + latest.yml to GitHub Releases; installed apps update from there.
       - run: npm run release:win
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+      # Also a stable name, so the dashboard can link to releases/latest/download/Qwicoo-Print-Setup.exe.
+      - name: Upload Qwicoo-Print-Setup.exe
+        shell: bash
+        run: gh release upload "${{ github.ref_name }}" release/Qwicoo-Print-Setup.exe --clobber
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }

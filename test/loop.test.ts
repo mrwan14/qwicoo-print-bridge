@@ -14,7 +14,7 @@ function setup(opts: { status?: PrinterStatus[]; failPrint?: number } = {}) {
   const statuses = [...(opts.status ?? [])];
   let current: PrinterStatus = statuses[0] ?? "READY";
   let failPrint = opts.failPrint ?? 0;
-  const api: BridgeApi = {
+  const api: Pick<BridgeApi, "claim" | "queue" | "ack"> = {
     claim: async (_d, takeOver) => (calls.push(`claim:${takeOver}`), { ok: true, width: 80 }),
     queue: async () => (calls.push("queue"), { ok: true, jobs: queue }),
     ack: async (_d, id) => {
@@ -22,14 +22,12 @@ function setup(opts: { status?: PrinterStatus[]; failPrint?: number } = {}) {
       queue = queue.filter((j) => j.job_id !== id);
       return { ok: true };
     },
-    status: async (_d, s) => (calls.push(`status:${s}`), { ok: true }),
   };
   const printed: string[] = [];
   const states: BridgeState[] = [];
   const loop = new BridgeLoop({
     api,
     deviceId: "d1",
-    appVersion: "0.1.0",
     printTicket: async (j) => {
       if (failPrint > 0) {
         failPrint--;
@@ -114,18 +112,10 @@ describe("bridge print loop", () => {
     expect(t.calls).toContain("ack:a");
   });
 
-  it("reports printer status with the app version", async () => {
-    const t = setup();
-    t.setStatus("COVER_OPEN");
-    await t.loop.start();
-    await t.loop.reportStatus();
-    expect(t.calls).toContain("status:COVER_OPEN");
-  });
-
   it("unpaired stops everything", async () => {
     const t = setup();
     await t.loop.start();
-    (t.loop as unknown as { deps: { api: BridgeApi } }).deps.api.queue = async () => ({ ok: false, code: "PRINTER_DEVICE_UNPAIRED" });
+    (t.loop as unknown as { deps: { api: Pick<BridgeApi, "claim" | "queue" | "ack"> } }).deps.api.queue = async () => ({ ok: false, code: "PRINTER_DEVICE_UNPAIRED" });
     await t.loop.tick();
     expect(t.last()?.phase).toBe("unpaired");
     t.setQueue([job("z")]);
@@ -136,7 +126,7 @@ describe("bridge print loop", () => {
   it("lease lost and take over", async () => {
     const t = setup();
     await t.loop.start();
-    (t.loop as unknown as { deps: { api: BridgeApi } }).deps.api.queue = async () => ({ ok: false, code: "PRINTER_LEASE_LOST" });
+    (t.loop as unknown as { deps: { api: Pick<BridgeApi, "claim" | "queue" | "ack"> } }).deps.api.queue = async () => ({ ok: false, code: "PRINTER_LEASE_LOST" });
     await t.loop.tick();
     expect(t.last()?.phase).toBe("lost");
   });
@@ -145,7 +135,7 @@ describe("bridge print loop", () => {
 describe("startup without internet", () => {
   it("keeps retrying the claim until the network is back", async () => {
     const t = setup();
-    const api = (t.loop as unknown as { deps: { api: BridgeApi } }).deps.api;
+    const api = (t.loop as unknown as { deps: { api: Pick<BridgeApi, "claim" | "queue" | "ack"> } }).deps.api;
     const realClaim = api.claim;
     let down = true;
     api.claim = async (d, x) => {

@@ -34,6 +34,49 @@ describe("backend client", () => {
     await expect(api.queue("d1")).rejects.toThrow("fetch failed");
   });
 
+  it("fetches this device's slips with the device token and no lease", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const slip = { job_id: "j1", kind: "TEST", late: false, document: { kind: "TEST", flags: [], width_mm: 80, locale: "en", receipt: null, table_bill: null, refund: null, test: { branch_name: "Zamalek", device_name: "Till", requested_at: "2026-12-07T10:00:00Z" } } };
+    const api = new HttpBridgeApi("https://x/api/v1", "qpd_a_b", fakeFetch({ "GET /api/v1/kitchen-printer/slips": { status: 200, body: { jobs: [slip] } } }, seen));
+    expect(await api.slips()).toEqual({ ok: true, jobs: [slip] });
+    expect(seen[0].init.method).toBe("GET");
+    expect(new Headers(seen[0].init.headers).get("x-printer-device-token")).toBe("qpd_a_b");
+  });
+
+  it("slips refused for an unpaired device come back as a code", async () => {
+    const api = new HttpBridgeApi("https://x/api/v1", "qpd_a_b", fakeFetch({ "GET /api/v1/kitchen-printer/slips": { status: 401, body: { detail: "PRINTER_DEVICE_UNPAIRED" } } }, []));
+    expect(await api.slips()).toEqual({ ok: false, code: "PRINTER_DEVICE_UNPAIRED" });
+  });
+
+  it("reports kitchen and receipt printer status in one body", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const api = new HttpBridgeApi("https://x/api/v1", "qpd_a_b", fakeFetch({ "POST /api/v1/kitchen-printer/status": { status: 200, body: { ok: true } } }, seen));
+    await api.status("d1", { printerStatus: "READY", appVersion: "0.2.0", printsKitchen: true, hasReceiptPrinter: true, receiptPrinterStatus: "PAPER_LOW" });
+    expect(JSON.parse(String(seen[0].init.body))).toEqual({
+      device_id: "d1",
+      printer_status: "READY",
+      app_version: "0.2.0",
+      prints_kitchen: true,
+      has_receipt_printer: true,
+      receipt_printer_status: "PAPER_LOW",
+    });
+  });
+
+  it("leaves receipt_printer_status out when there is no receipt printer", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const api = new HttpBridgeApi("https://x/api/v1", "qpd_a_b", fakeFetch({ "POST /api/v1/kitchen-printer/status": { status: 200, body: { ok: true } } }, seen));
+    await api.status("d1", { printerStatus: "COVER_OPEN", appVersion: "0.2.0", printsKitchen: true, hasReceiptPrinter: false, receiptPrinterStatus: null });
+    const body = JSON.parse(String(seen[0].init.body));
+    expect(body).toEqual({ device_id: "d1", printer_status: "COVER_OPEN", app_version: "0.2.0", prints_kitchen: true, has_receipt_printer: false });
+  });
+
+  it("acks a slip job like a kitchen ticket", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const api = new HttpBridgeApi("https://x/api/v1", "qpd_a_b", fakeFetch({ "POST /api/v1/kitchen-printer/jobs/j1/printed": { status: 200, body: { ok: true } } }, seen));
+    expect(await api.ack("d1", "j1")).toEqual({ ok: true });
+    expect(JSON.parse(String(seen[0].init.body))).toEqual({ device_id: "d1" });
+  });
+
   it("pairs with a code and returns the device session", async () => {
     const seen: { url: string; init: RequestInit }[] = [];
     const session = await pairDevice(

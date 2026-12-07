@@ -9,3 +9,21 @@ export interface PrinterTransport {
   /** Best effort; UNKNOWN when the printer can't say. */
   status(): Promise<PrinterStatus>;
 }
+
+/**
+ * One job at a time on a printer. When the receipt printer is the kitchen printer, the kitchen loop and
+ * the slip loop share it: most network printers take a single connection, and bytes must never interleave.
+ */
+export function serialized(transport: PrinterTransport): PrinterTransport {
+  let chain: Promise<unknown> = Promise.resolve();
+  const run = <T>(task: () => Promise<T>): Promise<T> => {
+    const next = chain.then(task, task);
+    chain = next.catch(() => undefined);
+    return next;
+  };
+  return {
+    describe: () => transport.describe(),
+    print: (bytes) => run(() => transport.print(bytes)),
+    status: () => run(() => transport.status()),
+  };
+}

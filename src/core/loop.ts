@@ -4,7 +4,8 @@ import type { PrinterStatus } from "./escpos";
 /**
  * The print bridge engine (ported from the web printer page's PrinterLoop, plus printer status).
  *
- * claim → poll → for each ticket: check printer → print → check printer → ack.
+ * claim → poll → for each ticket: check printer → print → check printer → ack. Only runs on a PC whose
+ * kitchen slot is on; status reports and slips are the PrintBridge's job (src/core/bridge.ts).
  * A ticket is acked only when the printer took it and reports no problem afterwards. If the paper
  * runs out mid-ticket the ticket is printed again once fixed: a duplicate beats a lost order.
  */
@@ -22,9 +23,8 @@ export type BridgeState = {
 };
 
 type Deps = {
-  api: BridgeApi;
+  api: Pick<BridgeApi, "claim" | "queue" | "ack">;
   deviceId: string;
-  appVersion: string;
   /** Renders the ticket and sends it to the printer; resolves when the printer accepted it. */
   printTicket: (job: QueueJob, width: 58 | 80) => Promise<void>;
   printerStatus: () => Promise<PrinterStatus>;
@@ -39,6 +39,8 @@ function phaseFor(code: string): BridgePhase {
   if (code === "PRINTER_LEASE_LOST") return "lost";
   if (code === "PRINTER_ALREADY_ACTIVE") return "blocked";
   if (code === "NOT_PRINTER_MODE") return "off";
+  // DEVICE_NOT_KITCHEN: Qwicoo hasn't seen the status report saying this PC prints kitchen tickets
+  // yet. Like a network failure, the claim is tried again on the next poll.
   return "offline";
 }
 
@@ -103,19 +105,9 @@ export class BridgeLoop {
     return this.busy;
   }
 
-  /** Every ~10s: tell Qwicoo how the printer is doing (drives the paper-out / offline alerts). */
-  async reportStatus(): Promise<void> {
-    if (this.stopped || !this.claimed || this.state.phase === "unpaired" || this.state.phase === "lost") return;
-    const status = await this.safeStatus();
-    this.set({ printerStatus: status });
-    try {
-      const result = await this.deps.api.status(this.deps.deviceId, status, this.deps.appVersion);
-      if (!result.ok && (result.code === "PRINTER_DEVICE_UNPAIRED" || result.code === "PRINTER_LEASE_LOST")) {
-        this.set({ phase: phaseFor(result.code), lastError: result.code });
-      }
-    } catch {
-      // The next poll reports the network problem.
-    }
+  /** The status report (every ~10 s, run by the bridge) saw this kitchen printer status. */
+  notePrinterStatus(status: PrinterStatus): void {
+    if (status !== this.state.printerStatus) this.set({ printerStatus: status });
   }
 
   private async safeStatus(): Promise<PrinterStatus> {
