@@ -1,8 +1,8 @@
 {
   "name": "qwicoo-print-bridge",
   "productName": "Qwicoo Print",
-  "version": "0.1.1",
-  "description": "Prints Qwicoo kitchen tickets straight to the restaurant's thermal printer.",
+  "version": "0.2.0",
+  "description": "Prints Qwicoo kitchen tickets and guest receipts straight to the restaurant's thermal printers.",
   "main": "dist/main/main.js",
   "private": true,
   "license": "UNLICENSED",
@@ -12,8 +12,8 @@
     "start": "npm run build && electron .",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "release:win": "npm run build && electron-builder --win nsis --x64 --publish always",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never && node scripts/stable-installer.mjs",
+    "release:win": "npm run build && electron-builder --win nsis --x64 --publish always && node scripts/stable-installer.mjs",
     "dist:mac": "npm run build && electron-builder --mac dmg --arm64 --publish never",
     "virtual-printer": "node scripts/virtual-printer.mjs"
   },
