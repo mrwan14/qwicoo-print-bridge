@@ -1,4 +1,5 @@
 import type { PrinterStatus } from "./escpos";
+import type { SlipJob } from "./slip";
 import type { KitchenTicket } from "./ticket";
 
 /**
@@ -9,11 +10,23 @@ import type { KitchenTicket } from "./ticket";
 export type QueueJob = { job_id: string; kind: string; late: boolean; ticket: KitchenTicket };
 export type ApiResult<T> = ({ ok: true } & T) | { ok: false; code: string };
 
+/** One POST /kitchen-printer/status. printerStatus is the kitchen printer (the receipt printer on a receipt-only PC). */
+export type StatusReport = {
+  printerStatus: PrinterStatus;
+  appVersion: string;
+  printsKitchen: boolean;
+  hasReceiptPrinter: boolean;
+  /** Only sent when this PC has a receipt printer. */
+  receiptPrinterStatus: PrinterStatus | null;
+};
+
 export interface BridgeApi {
   claim(deviceId: string, takeOver: boolean): Promise<ApiResult<{ width: 58 | 80 }>>;
   queue(deviceId: string): Promise<ApiResult<{ jobs: QueueJob[] }>>;
   ack(deviceId: string, jobId: string): Promise<ApiResult<object>>;
-  status(deviceId: string, status: PrinterStatus, appVersion: string): Promise<ApiResult<object>>;
+  status(deviceId: string, report: StatusReport): Promise<ApiResult<object>>;
+  /** Receipts, bills, refund slips and test prints for this device. Needs no kitchen lease. */
+  slips(): Promise<ApiResult<{ jobs: SlipJob[] }>>;
 }
 
 export type DeviceSession = { deviceId: string; token: string; branchName: string; width: 58 | 80 };
@@ -65,9 +78,22 @@ export class HttpBridgeApi implements BridgeApi {
     return r.ok ? { ok: true } : r;
   }
 
-  async status(deviceId: string, status: PrinterStatus, appVersion: string): Promise<ApiResult<object>> {
-    const r = await this.call("POST", "/kitchen-printer/status", { device_id: deviceId, printer_status: status, app_version: appVersion });
+  async status(deviceId: string, report: StatusReport): Promise<ApiResult<object>> {
+    const body: Record<string, unknown> = {
+      device_id: deviceId,
+      printer_status: report.printerStatus,
+      app_version: report.appVersion,
+      prints_kitchen: report.printsKitchen,
+      has_receipt_printer: report.hasReceiptPrinter,
+    };
+    if (report.hasReceiptPrinter && report.receiptPrinterStatus) body.receipt_printer_status = report.receiptPrinterStatus;
+    const r = await this.call("POST", "/kitchen-printer/status", body);
     return r.ok ? { ok: true } : r;
+  }
+
+  async slips(): Promise<ApiResult<{ jobs: SlipJob[] }>> {
+    const r = await this.call<{ jobs?: SlipJob[] }>("GET", "/kitchen-printer/slips");
+    return r.ok ? { ok: true, jobs: Array.isArray(r.data.jobs) ? r.data.jobs : [] } : r;
   }
 }
 

@@ -1,11 +1,16 @@
+import os from "node:os";
+
 import { HttpBridgeApi, pairDevice } from "../core/api";
+import { PrintBridge } from "../core/bridge";
 import type { PrinterStatus } from "../core/escpos";
-import { BridgeLoop, type BridgeState } from "../core/loop";
+import type { BridgeState } from "../core/loop";
+import { slipLocale, type SlipJob } from "../core/slip";
+import type { SlipState } from "../core/slip-loop";
 import type { KitchenTicket } from "../core/ticket";
-import type { PrinterTransport } from "../core/transport";
-import type { ConfigStore, PrinterConfig } from "./config";
+import { serialized, type PrinterTransport } from "../core/transport";
+import type { ConfigStore, PrinterConfig, ReceiptLocale, ReceiptSetting } from "./config";
 import type { Log } from "./log";
-import { ticketToBytes } from "./render";
+import { slipToBytes, ticketToBytes } from "./render";
 import { NetworkTransport } from "./transports/network";
 import { CupsTransport } from "./transports/cups";
 import { WindowsSpoolerTransport } from "./transports/windows-spooler";
@@ -15,13 +20,56 @@ const STATUS_MS = 10_000;
 
 export type AppState = {
   paired: boolean;
+  /** The server said this PC was unpaired: stop and ask for a new code. */
+  unpaired: boolean;
   branchName: string | null;
+  /** The kitchen printer. */
   printer: PrinterConfig | null;
   printerLabel: string | null;
+  printsKitchen: boolean;
+  receipt: ReceiptSetting;
+  receiptLabel: string | null;
+  receiptLocale: ReceiptLocale;
+  receiptStatus: PrinterStatus | null;
   locale: "en" | "ar";
   version: string;
+  /** The kitchen loop; null on a receipt-only PC. */
   loop: BridgeState | null;
+  /** The receipt / bill / test slip loop. */
+  slips: SlipState | null;
 };
+
+export type PrintSlot = "kitchen" | "receipt";
+
+/** The receipt printer this setting points at (the kitchen printer for "Same as kitchen printer"). */
+export function receiptPrinterOf(receipt: ReceiptSetting, kitchen: PrinterConfig | undefined): PrinterConfig | null {
+  if (receipt.mode === "same") return kitchen ?? null;
+  if (receipt.mode === "other") return receipt.printer;
+  return null;
+}
+
+function printerKey(printer: PrinterConfig): string {
+  return printer.type === "network" ? `net:${printer.host.toLowerCase()}:${printer.port}` : `usb:${printer.name}`;
+}
+
+/** A receipt printer test, drawn with the real slip layout (no job on the server). */
+function testSlip(locale: "en" | "ar", branchName: string, width: 58 | 80): SlipJob {
+  return {
+    job_id: "local-test",
+    kind: "TEST",
+    late: false,
+    document: {
+      kind: "TEST",
+      flags: [],
+      width_mm: width,
+      locale,
+      receipt: null,
+      table_bill: null,
+      refund: null,
+      test: { branch_name: branchName, device_name: os.hostname(), requested_at: new Date().toISOString() },
+    },
+  };
+}
 
 /** USB printers go through the OS print system: the Windows spooler, or CUPS on macOS. */
 export function transportFor(printer: PrinterConfig, platform: NodeJS.Platform = process.platform): PrinterTransport {
@@ -55,11 +103,12 @@ function testTicket(locale: "en" | "ar"): KitchenTicket {
   };
 }
 
-/** Owns the print loop, its timers and the printer connection. Rebuilt when pairing or printer changes. */
+/** Owns the print bridge, its timers and the printer connections. Rebuilt when pairing or a printer changes. */
 export class PrintService {
-  private loop: BridgeLoop | null = null;
+  private bridge: PrintBridge | null = null;
   private timers: NodeJS.Timeout[] = [];
   private lastPhase: string | null = null;
+  private lastSlipPhase: string | null = null;
 
   constructor(
     private readonly config: ConfigStore,
@@ -70,19 +119,28 @@ export class PrintService {
 
   state(): AppState {
     const c = this.config.value;
+    const receiptPrinter = receiptPrinterOf(c.receipt, c.printer);
+    const b = this.bridge?.current;
     return {
       paired: Boolean(c.device && this.config.token()),
+      unpaired: b?.unpaired ?? false,
       branchName: c.device?.branchName ?? null,
       printer: c.printer ?? null,
       printerLabel: c.printer ? transportFor(c.printer).describe() : null,
+      printsKitchen: c.printsKitchen,
+      receipt: c.receipt,
+      receiptLabel: receiptPrinter ? transportFor(receiptPrinter).describe() : null,
+      receiptLocale: c.receiptLocale,
+      receiptStatus: b?.receiptStatus ?? null,
       locale: c.locale,
       version: this.version,
-      loop: this.loop?.current ?? null,
+      loop: b?.kitchen ?? null,
+      slips: b?.slips ?? null,
     };
   }
 
   get idle(): boolean {
-    return !this.loop || this.loop.idle;
+    return !this.bridge || this.bridge.idle;
   }
 
   private emit(): void {
@@ -93,44 +151,66 @@ export class PrintService {
     this.stop();
     const c = this.config.value;
     const token = this.config.token();
-    if (!c.device || !token || !c.printer) {
+    if (!c.device || !token) {
       this.emit();
       return;
     }
-    const transport = transportFor(c.printer);
-    const api = new HttpBridgeApi(c.apiBase, token);
-    this.log.info(`starting: device ${c.device.deviceId}, printer ${transport.describe()}`);
-    this.loop = new BridgeLoop({
-      api,
+    // One connection per physical printer: "Same as kitchen" (or the same address twice) shares it.
+    const transports = new Map<string, PrinterTransport>();
+    const open = (printer: PrinterConfig) => {
+      const key = printerKey(printer);
+      if (!transports.has(key)) transports.set(key, serialized(transportFor(printer)));
+      return transports.get(key) as PrinterTransport;
+    };
+    const kitchen = c.printsKitchen && c.printer ? open(c.printer) : null;
+    const receiptConfig = receiptPrinterOf(c.receipt, c.printer);
+    const receipt = receiptConfig ? open(receiptConfig) : null;
+    if (!kitchen && !receipt) {
+      this.emit();
+      return;
+    }
+    this.log.info(
+      `starting: device ${c.device.deviceId}, kitchen ${kitchen ? kitchen.describe() : c.printsKitchen ? "(no printer)" : "off"}, receipts ${receipt ? receipt.describe() : "none"}`,
+    );
+    const bridge = new PrintBridge({
+      api: new HttpBridgeApi(c.apiBase, token),
       deviceId: c.device.deviceId,
       appVersion: this.version,
-      printTicket: async (job, width) => {
-        const bytes = await ticketToBytes(job.ticket, this.config.value.locale, width);
-        await transport.print(bytes);
-        this.log.info(`printed ticket ${job.job_id} (order ${job.ticket.order_id.slice(0, 8)})`);
-      },
-      printerStatus: () => transport.status(),
+      printsKitchen: c.printsKitchen,
+      kitchenPrinter: kitchen,
+      receiptPrinter: receipt,
+      renderTicket: (job, width) => ticketToBytes(job.ticket, this.config.value.locale, width),
+      renderSlip: async (job) => slipToBytes(job, slipLocale(job.document, this.config.value.receiptLocale)),
+      log: (line) => this.log.info(line),
       onState: (s) => {
-        if (s.phase !== this.lastPhase) {
-          this.log.info(`phase ${this.lastPhase ?? "-"} -> ${s.phase}${s.lastError ? ` (${s.lastError})` : ""}`);
-          this.lastPhase = s.phase;
+        const phase = s.kitchen?.phase ?? null;
+        if (phase && phase !== this.lastPhase) {
+          this.log.info(`kitchen ${this.lastPhase ?? "-"} -> ${phase}${s.kitchen?.lastError ? ` (${s.kitchen.lastError})` : ""}`);
+          this.lastPhase = phase;
         }
-        if (s.width !== this.config.value.device?.width) this.config.setWidth(s.width);
+        const slipPhase = s.slips?.phase ?? null;
+        if (slipPhase && slipPhase !== this.lastSlipPhase) {
+          this.log.info(`slips ${this.lastSlipPhase ?? "-"} -> ${slipPhase}${s.slips?.lastError ? ` (${s.slips.lastError})` : ""}`);
+          this.lastSlipPhase = slipPhase;
+        }
+        if (s.kitchen && s.kitchen.width !== this.config.value.device?.width) this.config.setWidth(s.kitchen.width);
         this.emit();
       },
     });
-    await this.loop.start(takeOver);
-    void this.loop.tick();
-    void this.loop.reportStatus();
-    this.timers.push(setInterval(() => void this.loop?.tick(), POLL_MS));
-    this.timers.push(setInterval(() => void this.loop?.reportStatus(), STATUS_MS));
+    this.bridge = bridge;
+    await bridge.start(takeOver);
+    if (this.bridge !== bridge) return; // restarted meanwhile
+    void bridge.tick();
+    this.timers.push(setInterval(() => void bridge.tick(), POLL_MS));
+    this.timers.push(setInterval(() => void bridge.reportStatus(), STATUS_MS));
+    this.emit();
   }
 
   stop(): void {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
-    this.loop?.stop();
-    this.loop = null;
+    this.bridge?.stop();
+    this.bridge = null;
   }
 
   async pair(code: string, name: string): Promise<void> {
@@ -153,17 +233,43 @@ export class PrintService {
 
   async setPrinter(printer: PrinterConfig): Promise<void> {
     this.config.setPrinter(printer);
-    this.log.info(`printer set to ${transportFor(printer).describe()}`);
+    this.log.info(`kitchen printer set to ${transportFor(printer).describe()}`);
     await this.start();
   }
 
-  async testPrint(printer?: PrinterConfig): Promise<void> {
-    const target = printer ?? this.config.value.printer;
+  /** "This PC prints kitchen tickets". Turning it off keeps a "Same as kitchen" receipt printer working. */
+  async setKitchen(on: boolean): Promise<void> {
+    const c = this.config.value;
+    if (!on && c.receipt.mode === "same" && c.printer) this.config.setReceipt({ mode: "other", printer: c.printer });
+    this.config.setKitchen(on);
+    this.log.info(`kitchen tickets ${on ? "on" : "off"} on this PC`);
+    await this.start();
+  }
+
+  async setReceipt(receipt: ReceiptSetting): Promise<void> {
+    this.config.setReceipt(receipt);
+    const printer = receiptPrinterOf(receipt, this.config.value.printer);
+    this.log.info(`receipt printer: ${receipt.mode}${printer ? ` (${transportFor(printer).describe()})` : ""}`);
+    await this.start();
+  }
+
+  setReceiptLocale(locale: ReceiptLocale): void {
+    this.config.setReceiptLocale(locale);
+    this.emit();
+  }
+
+  /** A test on the given printer, or on the saved one for that slot: a kitchen ticket, or a receipt test slip. */
+  async testPrint(printer: PrinterConfig | undefined, slot: PrintSlot = "kitchen"): Promise<void> {
+    const c = this.config.value;
+    const target = printer ?? (slot === "kitchen" ? c.printer : receiptPrinterOf(c.receipt, c.printer) ?? undefined);
     if (!target) throw new Error("NO_PRINTER");
-    const width = this.config.value.device?.width ?? 80;
-    const bytes = await ticketToBytes(testTicket(this.config.value.locale), this.config.value.locale, width);
+    const width = c.device?.width ?? 80;
+    const bytes =
+      slot === "kitchen"
+        ? await ticketToBytes(testTicket(c.locale), c.locale, width)
+        : await slipToBytes(testSlip(c.receiptLocale === "auto" ? c.locale : c.receiptLocale, c.device?.branchName ?? "Qwicoo", width), c.receiptLocale === "auto" ? c.locale : c.receiptLocale);
     await transportFor(target).print(bytes);
-    this.log.info(`test print sent to ${transportFor(target).describe()}`);
+    this.log.info(`${slot} test print sent to ${transportFor(target).describe()}`);
   }
 
   async takeOver(): Promise<void> {
@@ -179,11 +285,14 @@ export class PrintService {
     const s = this.state();
     return [
       `Qwicoo Print ${this.version}`,
-      `Paired: ${s.paired ? `yes (${s.branchName})` : "no"}`,
+      `Paired: ${s.paired ? `yes (${s.branchName})` : "no"}${s.unpaired ? " - unpaired by Qwicoo" : ""}`,
       `Device: ${this.config.value.device?.deviceId ?? "-"}`,
-      `Printer: ${s.printerLabel ?? "-"}`,
-      `Phase: ${s.loop?.phase ?? "-"}  Printer status: ${s.loop?.printerStatus ?? "-"}  Printed: ${s.loop?.printedCount ?? 0}`,
-      `Last error: ${s.loop?.lastError ?? "-"}`,
+      `Kitchen tickets: ${s.printsKitchen ? "on" : "off"}  Printer: ${s.printerLabel ?? "-"}`,
+      `Kitchen phase: ${s.loop?.phase ?? "-"}  Printer status: ${s.loop?.printerStatus ?? "-"}  Printed: ${s.loop?.printedCount ?? 0}`,
+      `Kitchen last error: ${s.loop?.lastError ?? "-"}`,
+      `Receipt printer: ${s.receipt.mode}${s.receiptLabel ? ` (${s.receiptLabel})` : ""}  Status: ${s.receiptStatus ?? "-"}  Language: ${s.receiptLocale}`,
+      `Slips phase: ${s.slips?.phase ?? "-"}  Printed: ${s.slips?.printedCount ?? 0}  Waiting: ${s.slips?.waiting ?? 0}`,
+      `Slips last error: ${s.slips?.lastError ?? "-"}`,
       `API: ${this.config.value.apiBase}`,
       `OS: ${process.platform} ${process.getSystemVersion?.() ?? ""}`,
       "",

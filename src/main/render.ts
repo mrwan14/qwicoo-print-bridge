@@ -3,6 +3,8 @@ import { BrowserWindow, type NativeImage } from "electron";
 import { ticketBytes } from "../core/escpos";
 import { TICKET_LABELS } from "../core/labels";
 import { DOTS, toMonochrome } from "../core/raster";
+import { slipWidth, type SlipJob } from "../core/slip";
+import { slipHtml } from "../core/slip-document";
 import type { KitchenTicket } from "../core/ticket";
 import { kitchenTicketHtml, type LocaleCode } from "../core/ticket-document";
 
@@ -57,10 +59,9 @@ async function renderPixels(html: string, width: 58 | 80) {
   return { width: size.width, height: size.height, data: new Uint8Array(image.toBitmap()), order: "bgra" as const };
 }
 
-/** The ESC/POS bytes for one kitchen ticket. */
-export function ticketToBytes(ticket: KitchenTicket, locale: LocaleCode, width: 58 | 80): Promise<Uint8Array> {
+/** HTML → printer bytes, one document at a time (the offscreen window is shared). */
+function htmlToBytes(html: string, width: 58 | 80): Promise<Uint8Array> {
   const run = queue.then(async () => {
-    const html = kitchenTicketHtml(ticket, locale, TICKET_LABELS[locale], width);
     const pixels = await renderPixels(html, width);
     return ticketBytes(toMonochrome(pixels, { trimBottom: true, marginRows: 16 }));
   });
@@ -68,15 +69,35 @@ export function ticketToBytes(ticket: KitchenTicket, locale: LocaleCode, width: 
   return run;
 }
 
+/** The ESC/POS bytes for one kitchen ticket. */
+export function ticketToBytes(ticket: KitchenTicket, locale: LocaleCode, width: 58 | 80): Promise<Uint8Array> {
+  return htmlToBytes(kitchenTicketHtml(ticket, locale, TICKET_LABELS[locale], width), width);
+}
+
+/** The ESC/POS bytes for a receipt, bill, refund slip or test slip, at the paper width the slip asks for. */
+export function slipToBytes(job: SlipJob, locale: LocaleCode): Promise<Uint8Array> {
+  const width = slipWidth(job.document);
+  return htmlToBytes(slipHtml(job, locale, width), width);
+}
+
 /** For the setup screen and the diagnostics page: the same image as a PNG. */
 export async function ticketPreviewPng(ticket: KitchenTicket, locale: LocaleCode, width: 58 | 80): Promise<Buffer> {
-  const html = kitchenTicketHtml(ticket, locale, TICKET_LABELS[locale], width);
+  return previewPng(kitchenTicketHtml(ticket, locale, TICKET_LABELS[locale], width), width);
+}
+
+/** A slip as a PNG (scripts/render-sample.cjs). */
+export async function slipPreviewPng(job: SlipJob, locale: LocaleCode): Promise<Buffer> {
+  const width = slipWidth(job.document);
+  return previewPng(slipHtml(job, locale, width), width);
+}
+
+async function previewPng(html: string, width: 58 | 80): Promise<Buffer> {
   const win = renderer();
   const dots = DOTS[width];
   win.setContentSize(dots, MAX_HEIGHT);
   await win.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(html, "utf-8").toString("base64")}`);
   win.webContents.setZoomFactor(dots / SHEET_CSS_PX[width]);
   await new Promise((resolve) => setTimeout(resolve, 120));
-  const image = await win.webContents.capturePage({ x: 0, y: 0, width: dots, height: 1400 });
+  const image = await win.webContents.capturePage({ x: 0, y: 0, width: dots, height: 2000 });
   return atDotWidth(image, dots).toPNG();
 }
