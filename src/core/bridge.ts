@@ -118,10 +118,6 @@ export class PrintBridge {
     await this.kitchenLoop?.start(takeOver);
   }
 
-  async takeOver(): Promise<void> {
-    await this.kitchenLoop?.start(true);
-  }
-
   stop(): void {
     this.stopped = true;
     this.kitchenLoop?.stop();

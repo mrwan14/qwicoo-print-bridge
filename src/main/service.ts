@@ -52,6 +52,24 @@ function printerKey(printer: PrinterConfig): string {
   return printer.type === "network" ? `net:${printer.host.toLowerCase()}:${printer.port}` : `usb:${printer.name}`;
 }
 
+/**
+ * One connection per physical printer, one job at a time: "Same as kitchen" (or the same address
+ * twice) shares it, and a test print from the window waits behind a ticket or receipt being printed.
+ */
+export class PrinterPool {
+  private readonly open_ = new Map<string, PrinterTransport>();
+
+  open(printer: PrinterConfig): PrinterTransport {
+    const key = printerKey(printer);
+    let transport = this.open_.get(key);
+    if (!transport) {
+      transport = serialized(transportFor(printer));
+      this.open_.set(key, transport);
+    }
+    return transport;
+  }
+}
+
 /** A receipt printer test, drawn with the real slip layout (no job on the server). */
 function testSlip(locale: "en" | "ar", branchName: string, width: 58 | 80): SlipJob {
   return {
@@ -109,6 +127,7 @@ export class PrintService {
   private timers: NodeJS.Timeout[] = [];
   private lastPhase: string | null = null;
   private lastSlipPhase: string | null = null;
+  private readonly printers = new PrinterPool();
 
   constructor(
     private readonly config: ConfigStore,
@@ -155,13 +174,7 @@ export class PrintService {
       this.emit();
       return;
     }
-    // One connection per physical printer: "Same as kitchen" (or the same address twice) shares it.
-    const transports = new Map<string, PrinterTransport>();
-    const open = (printer: PrinterConfig) => {
-      const key = printerKey(printer);
-      if (!transports.has(key)) transports.set(key, serialized(transportFor(printer)));
-      return transports.get(key) as PrinterTransport;
-    };
+    const open = (printer: PrinterConfig) => this.printers.open(printer);
     const kitchen = c.printsKitchen && c.printer ? open(c.printer) : null;
     const receiptConfig = receiptPrinterOf(c.receipt, c.printer);
     const receipt = receiptConfig ? open(receiptConfig) : null;
@@ -268,8 +281,9 @@ export class PrintService {
       slot === "kitchen"
         ? await ticketToBytes(testTicket(c.locale), c.locale, width)
         : await slipToBytes(testSlip(c.receiptLocale === "auto" ? c.locale : c.receiptLocale, c.device?.branchName ?? "Qwicoo", width), c.receiptLocale === "auto" ? c.locale : c.receiptLocale);
-    await transportFor(target).print(bytes);
-    this.log.info(`${slot} test print sent to ${transportFor(target).describe()}`);
+    const transport = this.printers.open(target);
+    await transport.print(bytes);
+    this.log.info(`${slot} test print sent to ${transport.describe()}`);
   }
 
   async takeOver(): Promise<void> {

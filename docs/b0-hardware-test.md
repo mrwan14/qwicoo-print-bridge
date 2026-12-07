@@ -47,7 +47,7 @@ Write down the result of each step (✅ / ❌ + a photo of the ticket when somet
 16. Restart the PC and don't touch anything. Place an order: it prints.
 17. In Qwicoo, **Unpair** the device. Expected: within 30 s the app says "This PC was unpaired".
 
-## G. Receipts (one printer and two printers)
+## F. Receipts (one printer and two printers)
 18. Receipt printer card → **Add a receipt printer** → **Same as kitchen printer** → **Test print**.
     Expected: a "TEST PRINT" slip with the branch name and both Arabic and English lines. **Save**.
 19. Take a cash POS payment (e.g. 250.00). Expected: within ~5 s the kitchen ticket and then the guest
@@ -74,7 +74,7 @@ Write down the result of each step (✅ / ❌ + a photo of the ticket when somet
 27. Unplug the PC's network for 2 minutes, take a payment, plug it back. Expected: the receipt prints
     once, marked LATE, and never twice.
 
-## H. Receipt-only PC (second till)
+## G. Receipt-only PC (second till)
 28. On a second PC, install and pair (a new code). On "Kitchen printer", switch **This PC prints kitchen
     tickets** off → **Next** → Another printer → its printer → **Save**.
     Expected: status shows "This PC doesn't print kitchen tickets" and the Receipt printer card.
@@ -84,7 +84,7 @@ Write down the result of each step (✅ / ❌ + a photo of the ticket when somet
 30. From the dashboard printer page, **Test print** the second PC. Expected: the test slip prints on its
     receipt printer.
 
-## F. Send back
+## H. Send back
 - The results list, photos of: the Arabic test ticket, a real order ticket, an Arabic and an English
   receipt, a NOT PAID bill, a table receipt, a refund slip, and any odd output.
 - In the app: **Copy diagnostics** and paste it into the message.

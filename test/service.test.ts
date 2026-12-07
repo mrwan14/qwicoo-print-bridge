@@ -47,3 +47,15 @@ describe("print service settings", () => {
     expect(t.states.at(-1)).toMatchObject({ receipt: { mode: "other" }, receiptLabel: "10.0.0.9:9100", receiptLocale: "en", paired: false, slips: null, loop: null });
   });
 });
+
+describe("printer pool", () => {
+  it("one shared connection per physical printer, so test prints queue behind real jobs", async () => {
+    const { PrinterPool } = await import("../src/main/service");
+    const pool = new PrinterPool();
+    const a = pool.open({ type: "network", host: "192.168.1.50", port: 9100 });
+    expect(pool.open({ type: "network", host: "192.168.1.50", port: 9100 })).toBe(a);
+    expect(pool.open({ type: "network", host: "192.168.1.50", port: 9101 })).not.toBe(a);
+    expect(pool.open({ type: "usb", name: "XP-58" })).toBe(pool.open({ type: "usb", name: "XP-58" }));
+    expect(a.describe()).toBe("192.168.1.50:9100");
+  });
+});
