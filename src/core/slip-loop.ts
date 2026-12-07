@@ -1,6 +1,7 @@
 import type { BridgeApi } from "./api";
 import type { PrinterStatus } from "./escpos";
 import type { SlipJob, SlipKind } from "./slip";
+import { SlipLedger } from "./slip-ledger";
 import type { PrinterTransport } from "./transport";
 
 /**
@@ -8,8 +9,8 @@ import type { PrinterTransport } from "./transport";
  *
  * Runs beside the kitchen loop, never inside it, and needs no kitchen lease: a receipt-only PC runs
  * only this loop. Same ack rule as kitchen tickets (ack only when the printer took the slip and
- * reports no problem), with one difference: a slip the printer took is never sent again in this
- * session. A failed ack is retried on its own; a slip spoiled by paper running out is left unacked
+ * reports no problem), with one difference: a slip the printer took is never sent again, even by
+ * the loop that replaces this one or after a restart (the SlipLedger remembers it). A failed ack is retried on its own; a slip spoiled by paper running out is left unacked
  * for the server to expire (the cashier can print it again), instead of printing a second receipt.
  */
 
@@ -35,23 +36,21 @@ type Deps = {
   onPrinterStatus?: (printer: PrinterTransport, status: PrinterStatus) => void;
   log?: (message: string) => void;
   now?: () => number;
+  /** Shared with the loop that replaces this one; saved to disk by the app. */
+  ledger?: SlipLedger;
 };
 
 const HOLD: ReadonlySet<PrinterStatus> = new Set(["PAPER_OUT", "COVER_OPEN", "OFFLINE"]);
 const UNPAIRED: ReadonlySet<string> = new Set(["PRINTER_DEVICE_UNPAIRED", "PRINTER_DEVICE_REQUIRED"]);
-/** Slips expire on the server after 10 minutes; after this a job can't come back, so forget it. */
-const FORGET_AFTER_MS = 30 * 60_000;
-
-/** What happened to a job this session. "ack" = printed, ack still owed; "held" = printed with a problem; "done" = acked or given up. */
-type Sent = { state: "ack" | "held" | "done"; at: number };
-
 export class SlipLoop {
   private state: SlipState = { phase: "running", printedCount: 0, waiting: 0, lastPrinted: null, lastError: null };
-  private readonly sent = new Map<string, Sent>();
+  private readonly sent: SlipLedger;
   private busy: Promise<void> | null = null;
   private stopped = false;
 
-  constructor(private readonly deps: Deps) {}
+  constructor(private readonly deps: Deps) {
+    this.sent = deps.ledger ?? new SlipLedger(null, deps.now);
+  }
 
   get current(): SlipState {
     return this.state;
@@ -59,7 +58,7 @@ export class SlipLoop {
 
   /** True when nothing is waiting, printing or owed an ack: a safe moment to install an update. */
   get idle(): boolean {
-    return !this.busy && this.state.waiting === 0 && ![...this.sent.values()].some((s) => s.state === "ack");
+    return !this.busy && this.state.waiting === 0 && ![...this.sent.entries()].some(([, s]) => s.state === "ack" || s.state === "printing");
   }
 
   stop(): void {
@@ -109,7 +108,7 @@ export class SlipLoop {
       return false;
     }
     if (result.ok) {
-      this.sent.set(job.job_id, { state: "done", at: this.now() });
+      this.sent.set(job.job_id, "done");
       this.set({ printedCount: this.state.printedCount + 1, lastPrinted: { jobId: job.job_id, kind: job.kind, at: this.now() }, lastError: null });
       return true;
     }
@@ -122,19 +121,14 @@ export class SlipLoop {
       return false; // keep owing the ack
     }
     // Refused (expired, not ours, already printed): asking again won't change the answer.
-    this.sent.set(job.job_id, { state: "done", at: this.now() });
+    this.sent.set(job.job_id, "done");
     this.deps.log?.(`slip ${job.job_id} ack refused (${result.code})`);
     return true;
   }
 
-  private forgetOld(): void {
-    const cutoff = this.now() - FORGET_AFTER_MS;
-    for (const [id, entry] of this.sent) if (entry.at < cutoff) this.sent.delete(id);
-  }
-
   private async pass(): Promise<void> {
     if (this.stopped) return;
-    this.forgetOld();
+    this.sent.forgetOld();
 
     let jobs: SlipJob[];
     try {
@@ -151,7 +145,7 @@ export class SlipLoop {
     }
     // Acks owed from earlier passes first: the slip already came out, only Qwicoo doesn't know yet.
     const owed = new Map<string, SlipKind>();
-    for (const [id, entry] of this.sent) if (entry.state === "ack") owed.set(id, jobs.find((j) => j.job_id === id)?.kind ?? "RECEIPT");
+    for (const [id, entry] of this.sent.entries()) if (entry.state === "ack") owed.set(id, jobs.find((j) => j.job_id === id)?.kind ?? "RECEIPT");
     for (const [id, kind] of owed) {
       if (this.stopped || !(await this.ack({ job_id: id, kind }))) return;
     }
@@ -168,7 +162,7 @@ export class SlipLoop {
       if (!printer) {
         // The server only sends slips to PCs with a printer for them; leave it to expire if not.
         this.deps.log?.(`slip ${job.job_id} (${job.kind}) has no printer on this PC`);
-        this.sent.set(job.job_id, { state: "done", at: this.now() });
+        this.sent.set(job.job_id, "done");
         this.set({ waiting: --left });
         continue;
       }
@@ -186,18 +180,22 @@ export class SlipLoop {
         blocked.add(printer); // slips wait on the server; the status report raises the alert
         continue;
       }
+      // Claimed before printing, so a loop started meanwhile (a settings change) skips it.
+      if (this.sent.has(job.job_id)) continue;
+      this.sent.set(job.job_id, "printing");
       try {
         await printer.print(bytes);
       } catch (error) {
+        this.sent.delete(job.job_id); // it never printed: try again later
         blocked.add(printer);
         trouble = { phase: "printer-error", lastError: message(error) };
         continue;
       }
-      // The printer took it: never send it again this session.
-      this.sent.set(job.job_id, { state: "ack", at: this.now() });
+      // The printer took it: never send it again.
+      this.sent.set(job.job_id, "ack");
       this.deps.log?.(`printed slip ${job.job_id} (${job.kind}) on ${printer.describe()}`);
       if (HOLD.has(await this.status(printer))) {
-        this.sent.set(job.job_id, { state: "held", at: this.now() });
+        this.sent.set(job.job_id, "held");
         blocked.add(printer);
         continue;
       }

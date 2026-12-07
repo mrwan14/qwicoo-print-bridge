@@ -5,6 +5,7 @@ import { PrintBridge } from "../core/bridge";
 import type { PrinterStatus } from "../core/escpos";
 import type { BridgeState } from "../core/loop";
 import { slipLocale, type SlipJob } from "../core/slip";
+import { SlipLedger } from "../core/slip-ledger";
 import type { SlipState } from "../core/slip-loop";
 import type { KitchenTicket } from "../core/ticket";
 import { serialized, type PrinterTransport } from "../core/transport";
@@ -134,6 +135,8 @@ export class PrintService {
     private readonly log: Log,
     private readonly version: string,
     private readonly onChange: (state: AppState) => void,
+    /** Outlives each rebuilt bridge, so a settings change or restart never reprints a slip. */
+    private readonly slipLedger: SlipLedger = new SlipLedger(),
   ) {}
 
   state(): AppState {
@@ -193,6 +196,7 @@ export class PrintService {
       kitchenPrinter: kitchen,
       receiptPrinter: receipt,
       renderTicket: (job, width) => ticketToBytes(job.ticket, this.config.value.locale, width),
+      slipLedger: this.slipLedger,
       renderSlip: async (job) => slipToBytes(job, slipLocale(job.document, this.config.value.receiptLocale)),
       log: (line) => this.log.info(line),
       onState: (s) => {

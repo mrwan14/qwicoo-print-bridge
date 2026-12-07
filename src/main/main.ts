@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { BrowserWindow, Menu, Tray, app, clipboard, ipcMain, nativeImage, safeStorage, shell } from "electron";
 
+import { SlipLedger, fileLedgerStore } from "../core/slip-ledger";
 import { ConfigStore, type PrinterConfig, type ReceiptSetting, type Sealer } from "./config";
 import { Log } from "./log";
 import { PrintService, listUsbPrinters, type AppState, type PrintSlot } from "./service";
@@ -127,7 +128,8 @@ app.on("activate", () => showWindow());
 app.whenReady().then(async () => {
   log = new Log(path.join(app.getPath("userData"), "logs"));
   const config = new ConfigStore(app.getPath("userData"), sealer);
-  service = new PrintService(config, log, app.getVersion(), broadcast);
+  const slipLedger = new SlipLedger(fileLedgerStore(path.join(app.getPath("userData"), "printed-slips.json")));
+  service = new PrintService(config, log, app.getVersion(), broadcast, slipLedger);
   log.info(`Qwicoo Print ${app.getVersion()} starting`);
 
   // Start with the computer, hidden in the tray (Windows passes --hidden; macOS opens as hidden).

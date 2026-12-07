@@ -2,6 +2,7 @@ import type { BridgeApi, QueueJob } from "./api";
 import type { PrinterStatus } from "./escpos";
 import { BridgeLoop, type BridgeState } from "./loop";
 import type { SlipJob } from "./slip";
+import type { SlipLedger } from "./slip-ledger";
 import { SlipLoop, type SlipState } from "./slip-loop";
 import type { PrinterTransport } from "./transport";
 
@@ -33,6 +34,8 @@ export type PrintBridgeOptions = {
   renderSlip: (job: SlipJob) => Promise<Uint8Array>;
   onState: (state: PrintBridgeState) => void;
   log?: (message: string) => void;
+  /** Slips already sent to a printer, shared across rebuilt bridges and app restarts. */
+  slipLedger?: SlipLedger;
 };
 
 export class PrintBridge {
@@ -71,6 +74,7 @@ export class PrintBridge {
             // TEST checks the kitchen printer when this PC prints kitchen tickets; everything else is a receipt.
             route: (job) => (job.kind === "TEST" ? (kitchen ?? receipt) : receipt),
             render: options.renderSlip,
+            ledger: options.slipLedger,
             onPrinterStatus: (printer, status) => {
               if (printer === receipt) this.set({ receiptStatus: status });
             },
