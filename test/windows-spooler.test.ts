@@ -61,9 +61,16 @@ describe("Windows spooler (USB printers)", () => {
     expect(await status.status()).toBe("READY");
     const missing = new WindowsSpoolerTransport("Gone", { run: fakeRunner("") });
     expect(await missing.status()).toBe("OFFLINE");
-    const list = await WindowsSpoolerTransport.list(fakeRunner('[{"Name":"XP-80C"},{"Name":"Microsoft Print to PDF"}]'));
-    expect(list).toEqual(["XP-80C", "Microsoft Print to PDF"]);
-    expect(await WindowsSpoolerTransport.list(fakeRunner('{"Name":"Only one"}'))).toEqual(["Only one"]);
+    const seen: string[] = [];
+    const list = await WindowsSpoolerTransport.list(
+      fakeRunner('[{"Name":"XP-80C","DriverName":"Generic / Text Only"},{"Name":"Office","DriverName":"HP LaserJet 400 M401 PCL 6"}]', seen),
+    );
+    expect(list).toEqual([
+      { name: "XP-80C", driver: "Generic / Text Only" },
+      { name: "Office", driver: "HP LaserJet 400 M401 PCL 6" },
+    ]);
+    expect(seen[0]).toContain("Select-Object Name, DriverName");
+    expect(await WindowsSpoolerTransport.list(fakeRunner('{"Name":"Only one"}'))).toEqual([{ name: "Only one", driver: null }]);
   });
 });
 

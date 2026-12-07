@@ -4,6 +4,7 @@ import { HttpBridgeApi, pairDevice } from "../core/api";
 import { PrintBridge } from "../core/bridge";
 import type { PrinterStatus } from "../core/escpos";
 import type { BridgeState } from "../core/loop";
+import { isOfficePrinter } from "../core/printer-kind";
 import { slipLocale, type SlipJob } from "../core/slip";
 import { SlipLedger } from "../core/slip-ledger";
 import type { SlipState } from "../core/slip-loop";
@@ -32,6 +33,9 @@ export type AppState = {
   receiptLabel: string | null;
   receiptLocale: ReceiptLocale;
   receiptStatus: PrinterStatus | null;
+  /** The saved printer looks like a laser/inkjet: it would print ESC/POS as pages of junk. */
+  printerOffice: boolean;
+  receiptOffice: boolean;
   locale: "en" | "ar";
   version: string;
   /** The kitchen loop; null on a receipt-only PC. */
@@ -96,11 +100,23 @@ export function transportFor(printer: PrinterConfig, platform: NodeJS.Platform =
   return platform === "win32" ? new WindowsSpoolerTransport(printer.name) : new CupsTransport(printer.name);
 }
 
+/** USB queues are judged by name; a network address says nothing about the model. */
+function officeConfig(printer: PrinterConfig | undefined): boolean {
+  return printer?.type === "usb" && isOfficePrinter(printer.name);
+}
+
+export type UsbChoice = { name: string; office: boolean };
+
+/** The USB picker's entries; `office` makes the window warn before a laser/inkjet prints pages of junk. */
+export function usbChoices(printers: readonly { name: string; driver?: string | null }[]): UsbChoice[] {
+  return printers.map((p) => ({ name: p.name, office: isOfficePrinter(p.name, p.driver) }));
+}
+
 /** Printers the OS knows about, for the USB picker. */
-export function listUsbPrinters(platform: NodeJS.Platform = process.platform): Promise<string[]> {
-  if (platform === "win32") return WindowsSpoolerTransport.list();
-  if (platform === "darwin") return CupsTransport.list();
-  return Promise.resolve([]);
+export async function listUsbPrinters(platform: NodeJS.Platform = process.platform): Promise<UsbChoice[]> {
+  if (platform === "win32") return usbChoices(await WindowsSpoolerTransport.list());
+  if (platform === "darwin") return usbChoices((await CupsTransport.list()).map((name) => ({ name })));
+  return [];
 }
 
 function testTicket(locale: "en" | "ar"): KitchenTicket {
@@ -154,6 +170,8 @@ export class PrintService {
       receiptLabel: receiptPrinter ? transportFor(receiptPrinter).describe() : null,
       receiptLocale: c.receiptLocale,
       receiptStatus: b?.receiptStatus ?? null,
+      printerOffice: officeConfig(c.printer),
+      receiptOffice: officeConfig(receiptPrinter ?? undefined),
       locale: c.locale,
       version: this.version,
       loop: b?.kitchen ?? null,
@@ -275,8 +293,12 @@ export class PrintService {
     this.emit();
   }
 
-  /** A test on the given printer, or on the saved one for that slot: a kitchen ticket, or a receipt test slip. */
-  async testPrint(printer: PrinterConfig | undefined, slot: PrintSlot = "kitchen"): Promise<void> {
+  /**
+   * A test on the given printer, or on the saved one for that slot: a kitchen ticket, or a receipt test slip.
+   * When it went through and that slot has no printer yet, the tested printer is saved and printing starts:
+   * a test print alone used to leave the PC paired but silent. A saved printer is never replaced by a test.
+   */
+  async testPrint(printer: PrinterConfig | undefined, slot: PrintSlot = "kitchen"): Promise<{ saved: boolean }> {
     const c = this.config.value;
     const target = printer ?? (slot === "kitchen" ? c.printer : receiptPrinterOf(c.receipt, c.printer) ?? undefined);
     if (!target) throw new Error("NO_PRINTER");
@@ -288,6 +310,20 @@ export class PrintService {
     const transport = this.printers.open(target);
     await transport.print(bytes);
     this.log.info(`${slot} test print sent to ${transport.describe()}`);
+    return { saved: await this.saveTested(target, slot) };
+  }
+
+  private async saveTested(printer: PrinterConfig, slot: PrintSlot): Promise<boolean> {
+    const c = this.config.value;
+    if (slot === "kitchen") {
+      if (!c.printsKitchen || c.printer) return false;
+      await this.setPrinter(printer);
+      return true;
+    }
+    if (c.receipt.mode !== "none") return false;
+    const same = c.printsKitchen && c.printer !== undefined && printerKey(c.printer) === printerKey(printer);
+    await this.setReceipt(same ? { mode: "same" } : { mode: "other", printer });
+    return true;
   }
 
   async takeOver(): Promise<void> {

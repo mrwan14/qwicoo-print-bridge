@@ -16,20 +16,24 @@ type AppState = {
   receiptLabel: string | null;
   receiptLocale: ReceiptLocale;
   receiptStatus: string | null;
+  printerOffice: boolean;
+  receiptOffice: boolean;
   locale: "en" | "ar";
   version: string;
   loop: LoopState | null;
   slips: SlipState | null;
 };
 type Slot = "kitchen" | "receipt";
+type UsbChoice = { name: string; office: boolean };
 
 interface QwicooBridge {
   state(): Promise<AppState>;
   pair(code: string, name: string): Promise<void>;
-  usbPrinters(): Promise<string[]>;
+  usbPrinters(): Promise<UsbChoice[]>;
   checkPrinter(printer: PrinterConfig): Promise<string>;
   setPrinter(printer: PrinterConfig): Promise<void>;
-  testPrint(printer?: PrinterConfig, slot?: Slot): Promise<void>;
+  /** saved: the slot had no printer, so the tested one was saved and printing started. */
+  testPrint(printer?: PrinterConfig, slot?: Slot): Promise<{ saved: boolean } | undefined>;
   setKitchen(on: boolean): Promise<void>;
   setReceipt(receipt: ReceiptSetting): Promise<void>;
   setReceiptLocale(locale: ReceiptLocale): Promise<void>;
@@ -76,9 +80,15 @@ const TEXT = {
     testPrint: "Test print",
     printing: "Printing…",
     printed: "Test ticket sent. Did it come out?",
+    printedSaved: "Test ticket sent, and this printer is saved: kitchen tickets print from now on. Did it come out?",
+    receiptPrintedSaved: "Test receipt sent, and this printer is saved for receipts. Did it come out?",
+    office: "This looks like an office printer (laser or inkjet). Qwicoo Print works with receipt printers (thermal, 58 or 80 mm). An office printer prints pages of symbols instead of tickets.",
+    officeConfirm: "{name} looks like an office printer. It will print pages of symbols instead of a ticket. Print anyway?",
+    officeSaved: "This printer looks like an office printer (laser or inkjet), so tickets come out as pages of symbols. Choose your receipt (thermal) printer.",
     printFailed: "The printer didn't take the test ticket: {error}",
     save: "Use this printer",
     connected: "Connected to {branch}",
+    connectedNotPrinting: "Connected to {branch}, but not printing yet. Choose the printer and press Use this printer.",
     statusTitle: "Kitchen printer",
     receiptTitle: "Receipt printer",
     receiptBody: "Guest receipts, bills before payment and refund slips print here, with no click.",
@@ -180,9 +190,15 @@ const TEXT = {
     testPrint: "طباعة تجريبية",
     printing: "جارٍ الطباعة…",
     printed: "أُرسلت التذكرة التجريبية. هل خرجت؟",
+    printedSaved: "أُرسلت التذكرة التجريبية وحُفظت هذه الطابعة: ستُطبع تذاكر المطبخ عليها من الآن. هل خرجت؟",
+    receiptPrintedSaved: "أُرسل الإيصال التجريبي وحُفظت هذه الطابعة للإيصالات. هل خرج؟",
+    office: "تبدو هذه طابعة مكتبية (ليزر أو حبر). يعمل كويكو للطباعة مع طابعات الإيصالات الحرارية (58 أو 80 مم). الطابعة المكتبية تطبع صفحات من الرموز بدل التذاكر.",
+    officeConfirm: "تبدو {name} طابعة مكتبية، وستطبع صفحات من الرموز بدل التذكرة. هل تريد الطباعة على أي حال؟",
+    officeSaved: "تبدو هذه الطابعة مكتبية (ليزر أو حبر)، فتخرج التذاكر صفحات من الرموز. اختر طابعة الإيصالات الحرارية.",
     printFailed: "لم تستقبل الطابعة التذكرة التجريبية: {error}",
     save: "استخدم هذه الطابعة",
     connected: "مرتبط بفرع {branch}",
+    connectedNotPrinting: "مرتبط بفرع {branch}، لكنه لا يطبع بعد. اختر الطابعة واضغط «استخدم هذه الطابعة».",
     statusTitle: "طابعة المطبخ",
     receiptTitle: "طابعة الإيصالات",
     receiptBody: "تُطبع هنا إيصالات الضيوف والحساب قبل الدفع وإيصالات الاسترداد، دون أي ضغطة.",
@@ -267,7 +283,7 @@ let receiptDraft: Draft = { type: "network", host: "", port: 9100, name: "" };
 let kitchenOn = true;
 let receiptMode: ReceiptMode = "none";
 let receiptLocale: ReceiptLocale = "auto";
-let usbList: string[] = [];
+let usbList: UsbChoice[] = [];
 let message: { text: string; kind: "ok" | "error" } | null = null;
 let busy = false;
 let pairDraft = { code: "", name: "" };
@@ -321,6 +337,12 @@ function draftOf(printer: PrinterConfig | null | undefined): Draft {
   return { type: "network", host: "", port: 9100, name: "" };
 }
 
+/** USB queues the OS lists as office printers (laser/inkjet). Network addresses aren't judged. */
+const draftOffice = (draft: Draft) => draft.type === "usb" && usbList.some((p) => p.name === draft.name && p.office);
+
+/** Ask before sending ESC/POS to an office printer: it prints pages of symbols. */
+const officeOk = (draft: Draft) => !draftOffice(draft) || window.confirm(fill(t().officeConfirm, { name: draft.name }));
+
 const draftReady = (draft: Draft) => (draft.type === "network" ? /^[A-Za-z0-9.-]+$/.test(draft.host.trim()) : Boolean(draft.name));
 
 function messageView(): HTMLElement | null {
@@ -339,6 +361,23 @@ function seg<T extends string>(label: string, options: { value: T; text: string 
 }
 
 /**
+ * A test print just saved the slot's printer. Stay on this step (the view would otherwise jump to
+ * the status page) so "Did it come out?" is answered here; in first setup, Next still leads on.
+ */
+function stayOn(slot: Slot): void {
+  if (slot === "kitchen" && editing !== "kitchen") {
+    editing = "kitchen";
+    receiptWizard = true;
+  } else if (slot === "receipt") editing = "receipt";
+}
+
+function printedText(slot: Slot, saved: boolean): string {
+  const c = t();
+  if (slot === "kitchen") return saved ? c.printedSaved : c.printed;
+  return saved ? c.receiptPrintedSaved : c.receiptPrinted;
+}
+
+/**
  * Network/USB fields with Check printer and Test print. Returns the section and a function that
  * enables the given buttons only when the printer address is filled in.
  */
@@ -349,7 +388,8 @@ function printerForm(draft: Draft, slot: Slot, gatedExtra: HTMLButtonElement[] =
     message = null;
     if (kind === "usb") {
       usbList = await bridge.usbPrinters().catch(() => []);
-      if (!draft.name && usbList[0]) draft.name = usbList[0];
+      // Suggest a receipt printer first, never an office one.
+      if (!draft.name && usbList[0]) draft.name = (usbList.find((p) => !p.office) ?? usbList[0]).name;
     }
     render();
   });
@@ -364,13 +404,18 @@ function printerForm(draft: Draft, slot: Slot, gatedExtra: HTMLButtonElement[] =
     fields.append(el("p", { class: "muted", text: c.usbNone }));
   } else {
     const select = el("select", { "aria-label": c.usbPick });
-    for (const name of usbList) {
+    for (const { name } of usbList) {
       const option = el("option", { value: name, text: name });
       if (name === draft.name) option.selected = true;
       select.append(option);
     }
-    select.addEventListener("change", () => (draft.name = select.value));
-    fields.append(el("label", {}, c.usbPick, select));
+    const warning = el("p", { class: "warning", role: "status", text: c.office });
+    warning.hidden = !draftOffice(draft);
+    select.addEventListener("change", () => {
+      draft.name = select.value;
+      warning.hidden = !draftOffice(draft);
+    });
+    fields.append(el("label", {}, c.usbPick, select), warning);
   }
   const where = () => (draft.type === "network" ? `${draft.host}:${draft.port}` : draft.name);
   const ready = draftReady(draft);
@@ -384,9 +429,11 @@ function printerForm(draft: Draft, slot: Slot, gatedExtra: HTMLButtonElement[] =
       }
     }), "btn secondary", busy || !ready),
     button(busy ? c.printing : c.testPrint, () => void run(async () => {
+      if (!officeOk(draft)) return;
       try {
-        await bridge.testPrint(printerOf(draft), slot);
-        message = { text: slot === "kitchen" ? c.printed : c.receiptPrinted, kind: "ok" };
+        const result = await bridge.testPrint(printerOf(draft), slot);
+        if (result?.saved) stayOn(slot);
+        message = { text: printedText(slot, Boolean(result?.saved)), kind: "ok" };
       } catch (error) {
         message = { text: fill(c.printFailed, { error: errorText(error) }), kind: "error" };
       }
@@ -447,6 +494,7 @@ function kitchenView(s: AppState, wizard: boolean): HTMLElement {
     receiptMode = wizard ? (kitchenOn ? "same" : "other") : (state?.receipt.mode ?? "none");
   };
   const save = button(kitchenOn ? c.save : c.next, () => void run(async () => {
+    if (kitchenOn && !officeOk(kitchenDraft)) return;
     if (kitchenOn) {
       await bridge.setPrinter(printerOf(kitchenDraft));
       if (!s.printsKitchen) await bridge.setKitchen(true);
@@ -459,7 +507,7 @@ function kitchenView(s: AppState, wizard: boolean): HTMLElement {
   return el("section", { class: "card" },
     stepLine(2, wizard),
     el("h1", { text: c.printerTitle }),
-    s.branchName ? el("p", { class: "muted", text: fill(c.connected, { branch: s.branchName }) }) : null,
+    s.branchName ? el("p", { class: "muted", text: fill(notPrinting(s) ? c.connectedNotPrinting : c.connected, { branch: s.branchName }) }) : null,
     el("label", { class: "switch" }, toggle, el("span", { text: c.printsKitchen })),
     el("p", { class: "muted", id: "kitchen-hint", text: c.printsKitchenHint }),
     kitchenOn ? printerForm(kitchenDraft, "kitchen", [save]) : el("p", { text: c.kitchenOffBody }),
@@ -485,6 +533,7 @@ function receiptView(s: AppState, wizard: boolean): HTMLElement {
   });
   const nothing = receiptMode === "none" && !s.printsKitchen;
   const save = button(c.receiptSave, () => void run(async () => {
+    if (receiptMode === "other" && !officeOk(receiptDraft)) return;
     const setting: ReceiptSetting = receiptMode === "other" ? { mode: "other", printer: printerOf(receiptDraft) } : { mode: receiptMode === "same" ? "same" : "none" };
     await bridge.setReceipt(setting);
     if (receiptLocale !== s.receiptLocale) await bridge.setReceiptLocale(receiptLocale);
@@ -508,8 +557,12 @@ function receiptView(s: AppState, wizard: boolean): HTMLElement {
       el("p", { class: "muted", text: c.receiptSameHint }),
       el("div", { class: "row" }, button(busy ? c.printing : c.testPrint, () => void run(async () => {
         try {
-          await bridge.testPrint(s.printer ?? undefined, "receipt");
-          message = { text: c.receiptPrinted, kind: "ok" };
+          const result = await bridge.testPrint(s.printer ?? undefined, "receipt");
+          if (result?.saved) {
+            stayOn("receipt");
+            receiptMode = "same";
+          }
+          message = { text: printedText("receipt", Boolean(result?.saved)), kind: "ok" };
         } catch (error) {
           message = { text: fill(c.printFailed, { error: errorText(error) }), kind: "error" };
         }
@@ -571,6 +624,7 @@ function kitchenCard(s: AppState): HTMLElement {
     el("h2", { text: c.statusTitle }),
     el("div", { class: "status" }, el("span", { class: `dot ${tone}`, "aria-hidden": "true" }), el("span", { text: title })),
     el("p", { class: "muted", text: phase === "running" && problem ? c.statusHint[printerStatus] : (c.hint[phase] ?? "") }),
+    s.printerOffice ? el("p", { class: "warning", role: "status", text: c.officeSaved }) : null,
     el("dl", { class: "facts" },
       el("dt", { text: c.printer }), el("dd", { class: "ltr", text: s.printerLabel ?? "-" }),
       el("dt", { text: c.printerState }), el("dd", { text: c.printerStatus[printerStatus] ?? printerStatus }),
@@ -610,6 +664,7 @@ function receiptCard(s: AppState): HTMLElement {
     el("h2", { text: c.receiptTitle }),
     el("div", { class: "status" }, el("span", { class: `dot ${tone}`, "aria-hidden": "true" }), el("span", { text: title })),
     el("p", { class: "muted", text: phase === "running" && problem ? c.statusHint[status] : (c.receiptHint[phase] ?? "") }),
+    s.receiptOffice && s.receipt.mode === "other" ? el("p", { class: "warning", role: "status", text: c.officeSaved }) : null,
     el("dl", { class: "facts" },
       el("dt", { text: c.printer }), s.receipt.mode === "same" ? el("dd", { text: c.receiptSame }) : el("dd", { class: "ltr", text: s.receiptLabel ?? "-" }),
       el("dt", { text: c.printerState }), el("dd", { text: c.printerStatus[status] ?? status }),
@@ -653,6 +708,11 @@ function statusView(s: AppState): HTMLElement {
       }, "link"),
     ),
   );
+}
+
+/** Paired, but nothing saved to print on: the app doesn't check in, so Qwicoo sees it as not connected. */
+function notPrinting(s: AppState): boolean {
+  return !s.printer && s.receipt.mode === "none";
 }
 
 /** Kitchen slot on without a printer, or nothing to print at all. */
@@ -699,6 +759,11 @@ bridge.onState((next) => {
   }
   render();
 });
+
+void bridge.usbPrinters().then((list) => {
+  usbList = list;
+  render();
+}).catch(() => undefined);
 
 void bridge.state().then((s) => {
   state = s;

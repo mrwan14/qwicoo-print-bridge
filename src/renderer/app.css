@@ -51,6 +51,7 @@ button { font: inherit; cursor: pointer; }
 .dot.warn { background: var(--warn); }
 .dot.bad { background: var(--bad); }
 .error { color: var(--bad); font-size: 14px; }
+.warning { margin: 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; background: #fff7e6; font-size: 14px; }
 .steps { color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; }
 .facts dt { color: var(--muted); }
