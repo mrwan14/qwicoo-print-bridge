@@ -33,7 +33,7 @@ describe("stable installer name", () => {
     expect(ci).toMatch(/gh release upload[^\n]*release\/Qwicoo-Print-Setup\.exe/);
   });
 
-  it("is version 0.2.0", () => {
-    expect(pkg.version).toBe("0.2.0");
+  it("is version 0.2.1", () => {
+    expect(pkg.version).toBe("0.2.1");
   });
 });

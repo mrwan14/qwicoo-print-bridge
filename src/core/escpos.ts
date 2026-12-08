@@ -59,6 +59,29 @@ export function ticketBytes(image: MonoImage): Uint8Array {
   return concat([INIT, rasterImage(image), FEED, CUT]);
 }
 
+/**
+ * The image inside bytes made by ticketBytes, or null when they are something else. Office (sheet)
+ * printers cannot take ESC/POS, so their transports print this image through the driver instead.
+ */
+export function ticketImage(bytes: Uint8Array): MonoImage | null {
+  let at = bytes[0] === INIT[0] && bytes[1] === INIT[1] ? INIT.length : 0;
+  const bands: Uint8Array[] = [];
+  let widthBytes = 0;
+  let height = 0;
+  while (bytes[at] === 0x1d && bytes[at + 1] === 0x76 && bytes[at + 2] === 0x30 && at + 8 <= bytes.length) {
+    const bandWidth = bytes[at + 4] | (bytes[at + 5] << 8);
+    const rows = bytes[at + 6] | (bytes[at + 7] << 8);
+    const end = at + 8 + bandWidth * rows;
+    if (bandWidth === 0 || rows === 0 || end > bytes.length || (widthBytes !== 0 && bandWidth !== widthBytes)) return null;
+    widthBytes = bandWidth;
+    height += rows;
+    bands.push(bytes.subarray(at + 8, end));
+    at = end;
+  }
+  if (bands.length === 0) return null;
+  return { widthBytes, height, bits: concat(bands) };
+}
+
 /** A status byte always has bit 1 and bit 4 set and bit 0 and bit 7 clear. */
 function valid(byte: number | undefined): byte is number {
   return byte !== undefined && (byte & 0x93) === 0x12;

@@ -51,6 +51,9 @@ starts as None. Open the app and choose a receipt printer to start printing rece
   matching the frontend's receipt). Reusable by an Android app later.
 - `src/main/`: Electron main process: ticket rendering, network (TCP 9100) and USB transports
   (Windows spooler RAW; CUPS `lp -o raw` on macOS), config, logs, tray, auto-update (Windows only).
+  A USB printer that is really an office printer (A4 / Letter laser or inkjet: `src/core/sheet.ts`
+  decides) never gets raw ESC/POS: the slip goes through its driver as exactly one page of the
+  printer's default paper, shrunk to fit.
 - `src/renderer/`: the setup/status window (plain HTML/TS, Arabic + English).
 - `test/`: Vitest, including a fake network printer that can run out of paper.
 
