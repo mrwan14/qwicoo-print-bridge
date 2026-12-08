@@ -1,7 +1,7 @@
 {
   "name": "qwicoo-print-bridge",
   "productName": "Qwicoo Print",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Prints Qwicoo kitchen tickets and guest receipts straight to the restaurant's thermal printers.",
   "main": "dist/main/main.js",
   "private": true,
